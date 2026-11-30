@@ -3,6 +3,7 @@ package migrate
 import (
 	"context"
 	"database/sql"
+	"io"
 	"path/filepath"
 	"testing"
 	"time"
@@ -65,7 +66,7 @@ func TestSQLiteMigration(t *testing.T) {
 
 		m, err := NewSQLiteMigration(db, sqliteSchemaV1)
 		require.NoError(t, err)
-		require.NoError(t, m.Execute(ctx, true))
+		require.NoError(t, m.Execute(ctx, true, io.Discard))
 
 		assert.ElementsMatch(t, []string{"user", "obsolete", "tag", "schema_version"}, sqliteObjects(t, db, "table"))
 		assert.ElementsMatch(t, []string{"idx_name", "idx_age", "idx_tag_name"}, sqliteObjects(t, db, "index"))
@@ -79,7 +80,7 @@ func TestSQLiteMigration(t *testing.T) {
 
 		m, err = NewSQLiteMigration(db, sqliteSchemaV1+"\n-- The same schema\n")
 		require.NoError(t, err)
-		require.NoError(t, m.Execute(ctx, true))
+		require.NoError(t, m.Execute(ctx, true, io.Discard))
 	})
 
 	t.Run("Change", func(t *testing.T) {
@@ -87,7 +88,7 @@ func TestSQLiteMigration(t *testing.T) {
 
 		m, err := NewSQLiteMigration(db, sqliteSchemaV1)
 		require.NoError(t, err)
-		require.NoError(t, m.Execute(ctx, true))
+		require.NoError(t, m.Execute(ctx, true, io.Discard))
 		_, err = db.Exec("INSERT INTO `user` (`name`, `age`, `legacy`) VALUES ('alice', 20, 'x'), ('bob', NULL, 'y')")
 		require.NoError(t, err)
 		_, err = db.Exec("INSERT INTO `tag` (`name`) VALUES ('go')")
@@ -95,10 +96,10 @@ func TestSQLiteMigration(t *testing.T) {
 
 		m, err = NewSQLiteMigration(db, sqliteSchemaV2)
 		require.NoError(t, err)
-		require.NoError(t, m.Execute(ctx, false))
+		require.NoError(t, m.Execute(ctx, false, io.Discard))
 		assert.ElementsMatch(t, []string{"user", "obsolete", "tag", "schema_version"}, sqliteObjects(t, db, "table"))
 
-		require.NoError(t, m.Execute(ctx, true))
+		require.NoError(t, m.Execute(ctx, true, io.Discard))
 		assert.ElementsMatch(t, []string{"user", "tag", "blog", "schema_version"}, sqliteObjects(t, db, "table"))
 		assert.ElementsMatch(t, []string{"idx_name", "idx_age", "idx_tag_name", "idx_title"}, sqliteObjects(t, db, "index"))
 
@@ -147,13 +148,13 @@ func TestSQLiteMigration(t *testing.T) {
 
 		m, err := NewSQLiteMigration(db, sqliteSchemaV1)
 		require.NoError(t, err)
-		require.NoError(t, m.Execute(ctx, true))
+		require.NoError(t, m.Execute(ctx, true, io.Discard))
 		_, err = db.Exec("INSERT INTO `user` (`name`) VALUES ('alice'), ('alice')")
 		require.NoError(t, err)
 
 		m, err = NewSQLiteMigration(db, sqliteSchemaV2)
 		require.NoError(t, err)
-		require.Error(t, m.Execute(ctx, true))
+		require.Error(t, m.Execute(ctx, true, io.Discard))
 		assert.ElementsMatch(t, []string{"user", "obsolete", "tag", "schema_version"}, sqliteObjects(t, db, "table"))
 		var n int
 		require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM `schema_version` WHERE `sha256` = ?", m.schemaHash).Scan(&n))

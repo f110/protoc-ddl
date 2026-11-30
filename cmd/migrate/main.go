@@ -8,7 +8,7 @@ import (
 	"github.com/spf13/pflag"
 	"go.f110.dev/xerrors"
 
-	"go.f110.dev/protoc-ddl/internal/migrate"
+	"go.f110.dev/protoc-ddl/migrate"
 )
 
 type options struct {
@@ -29,17 +29,21 @@ func do(args []string) error {
 		return xerrors.WithStack(err)
 	}
 
-	m, err := migrate.NewMigration(opt.SchemaFile, opt.Driver, opt.DSN)
-	if err != nil {
-		return err
+	var driver migrate.Driver
+	switch opt.Driver {
+	case "mysql":
+		driver = migrate.MySQL(opt.DSN)
+	case "sqlite":
+		driver = migrate.SQLite(opt.DSN)
+	default:
+		return xerrors.Newf("unknown driver: %s", opt.Driver)
+	}
+	migrateOpts := []migrate.Option{migrate.WithOutput(os.Stdout)}
+	if opt.Execute {
+		migrateOpts = append(migrateOpts, migrate.WithExecute())
 	}
 
-	err = m.Execute(context.Background(), opt.Execute)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return migrate.Run(context.Background(), migrate.SchemaFile(opt.SchemaFile), driver, migrateOpts...)
 }
 
 func main() {

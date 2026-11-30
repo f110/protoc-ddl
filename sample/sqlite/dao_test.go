@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"fmt"
+	"io"
 	"path/filepath"
 	"testing"
 	"time"
@@ -29,7 +30,7 @@ func TestDAO(t *testing.T) {
 
 	m, err := migrate.NewSQLiteMigration(db, schema)
 	require.NoError(t, err)
-	require.NoError(t, m.Execute(ctx, true))
+	require.NoError(t, m.Execute(ctx, true, io.Discard))
 
 	users := dao.NewUser(db)
 	now := time.Now().Truncate(time.Second)
@@ -93,7 +94,7 @@ func TestCreateMulti(t *testing.T) {
 
 	m, err := migrate.NewSQLiteMigration(db, schema)
 	require.NoError(t, err)
-	require.NoError(t, m.Execute(ctx, true))
+	require.NoError(t, m.Execute(ctx, true, io.Discard))
 
 	users := dao.NewUser(db)
 	require.NoError(t, users.CreateMulti(ctx, nil))
