@@ -620,6 +620,27 @@ func TestGoDAOMockGenerator_GoIdentifierColumn(t *testing.T) {
 	require.Contains(t, out, "ListByLen(ctx context.Context, len_ uint32, opt ...dao.ListOption)")
 }
 
+func TestGoDAOMockGenerator_Imports(t *testing.T) {
+	pk := &schema.Field{Name: "created_at", Type: schema.TimestampType}
+	buf := new(bytes.Buffer)
+	err := GoDAOMockGenerator{}.Generate(
+		buf,
+		&descriptorpb.FileOptions{GoPackage: new("go.f110.dev/protoc-ddl/test/database")},
+		schema.NewMessages([]*schema.Message{
+			{
+				Descriptor:    &descriptorpb.DescriptorProto{Name: new("Item")},
+				TableName:     "item",
+				PrimaryKeys:   []*schema.Field{pk},
+				Fields:        schema.NewFields([]*schema.Field{pk, {Name: "updated_at", Type: schema.TimestampType}}),
+				SelectQueries: []*schema.Query{{Name: "ByUpdatedAt", Query: "SELECT * FROM `:table_name:` WHERE `updated_at` = ?"}},
+			},
+		}, nil),
+		"go.f110.dev/protoc-ddl/test/database/dao",
+	)
+	require.NoError(t, err)
+	assertImports(t, buf.Bytes())
+}
+
 func TestGoDAOMockGenerator_InvalidSource(t *testing.T) {
 	pk := &schema.Field{Name: "id", Type: "TYPE_INT32", Sequence: true}
 	err := GoDAOMockGenerator{}.Generate(
