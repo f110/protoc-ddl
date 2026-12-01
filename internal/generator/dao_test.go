@@ -3,9 +3,15 @@ package generator
 import (
 	"bytes"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path"
+	"strconv"
 	"testing"
 
 	_ "github.com/pingcap/tidb/pkg/parser/test_driver"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/descriptorpb"
 
@@ -126,6 +132,58 @@ func TestGoDAOGenerator_SelectMultiRangeLoop(t *testing.T) {
 	out := buf.String()
 	require.Contains(t, out, "for i := range id {")
 	require.NotContains(t, out, "i < len(id)")
+}
+
+func TestGoDAOGenerator_Imports(t *testing.T) {
+	pk := &schema.Field{Name: "id", Type: "TYPE_STRING"}
+	createdAt := &schema.Field{Name: "created_at", Type: schema.TimestampType}
+	updatedAt := &schema.Field{Name: "updated_at", Type: schema.TimestampType, Null: true}
+	cases := []struct {
+		name    string
+		message *schema.Message
+	}{
+		{
+			name: "without time",
+			message: &schema.Message{
+				Descriptor:  &descriptorpb.DescriptorProto{Name: new("Review")},
+				TableName:   "review",
+				PrimaryKeys: []*schema.Field{pk},
+				Fields:      schema.NewFields([]*schema.Field{pk, createdAt}),
+			},
+		},
+		{
+			name: "with timestamp",
+			message: &schema.Message{
+				Descriptor:    &descriptorpb.DescriptorProto{Name: new("Review")},
+				TableName:     "review",
+				PrimaryKeys:   []*schema.Field{pk},
+				Fields:        schema.NewFields([]*schema.Field{pk, createdAt, updatedAt}),
+				WithTimestamp: true,
+			},
+		},
+		{
+			name: "timestamp argument",
+			message: &schema.Message{
+				Descriptor:    &descriptorpb.DescriptorProto{Name: new("Review")},
+				TableName:     "review",
+				PrimaryKeys:   []*schema.Field{pk},
+				Fields:        schema.NewFields([]*schema.Field{pk, createdAt}),
+				SelectQueries: []*schema.Query{{Name: "ByCreatedAt", Query: "SELECT * FROM `:table_name:` WHERE `created_at` = ?"}},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := new(bytes.Buffer)
+			err := GoDAOGenerator{}.Generate(
+				buf,
+				&descriptorpb.FileOptions{GoPackage: new("go.f110.dev/protoc-ddl/test/database")},
+				schema.NewMessages([]*schema.Message{tc.message}, nil),
+			)
+			require.NoError(t, err)
+			assertImports(t, buf.Bytes())
+		})
+	}
 }
 
 func TestGoDAOGenerator_RelationOrderIsStable(t *testing.T) {
@@ -578,4 +636,28 @@ func TestGoDAOMockGenerator_InvalidSource(t *testing.T) {
 		"go.f110.dev/protoc-ddl/test/database/dao",
 	)
 	require.Error(t, err)
+}
+
+// assertImports checks that the packages which src imports are the same as the packages which src refers to.
+func assertImports(t *testing.T, src []byte) {
+	t.Helper()
+
+	f, err := parser.ParseFile(token.NewFileSet(), "", src, 0)
+	require.NoError(t, err)
+	used := make(map[string]bool)
+	ast.Inspect(f, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if ident, ok := sel.X.(*ast.Ident); ok && ident.Obj == nil {
+				used[ident.Name] = true
+			}
+		}
+		return true
+	})
+	imported := make(map[string]bool)
+	for _, v := range f.Imports {
+		p, err := strconv.Unquote(v.Path.Value)
+		require.NoError(t, err)
+		imported[path.Base(p)] = true
+	}
+	assert.Equal(t, imported, used)
 }
