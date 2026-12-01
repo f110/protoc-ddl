@@ -8,9 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
-
-	"log"
+	"io"
 	"sync"
 	"time"
 
@@ -57,13 +55,9 @@ type Migration struct {
 	diff *mysqlDiff
 }
 
-// NewMigration returns the migration which applies schemaFile to the database. driver is mysql or sqlite.
-func NewMigration(schemaFile, driver, dsn string) (*Migration, error) {
+// NewMigration returns the migration which applies sch to the database. driver is mysql or sqlite.
+func NewMigration(sch []byte, driver, dsn string) (*Migration, error) {
 	if driver == sqliteDriver {
-		sch, err := os.ReadFile(schemaFile)
-		if err != nil {
-			return nil, xerrors.WithStack(err)
-		}
 		db, err := sql.Open(sqliteDriver, dsn)
 		if err != nil {
 			return nil, xerrors.WithStack(err)
@@ -94,14 +88,11 @@ func NewMigration(schemaFile, driver, dsn string) (*Migration, error) {
 		generator.MySQLGenerator{}.Generate(buf, schema.NewMessages([]*schema.Message{SchemaVersionTable}, nil))
 	}
 
-	sch, err := os.ReadFile(schemaFile)
-	if err != nil {
-		return nil, xerrors.WithStack(err)
-	}
 	h := sha256.Sum256(sch)
 
 	m := &Migration{driver: driver, schema: string(sch), versionTableSchema: buf.String(), schemaHash: hex.EncodeToString(h[:]), dsn: dsn, db: db}
 	if err := m.plan(); err != nil {
+		db.Close()
 		return nil, err
 	}
 
@@ -121,17 +112,17 @@ func NewSQLiteMigration(db *sql.DB, ddl string) (*Migration, error) {
 	return &Migration{driver: sqliteDriver, schema: ddl, versionTableSchema: buf.String(), schemaHash: hex.EncodeToString(h[:]), db: db}, nil
 }
 
-func (m *Migration) Execute(ctx context.Context, execute bool) error {
+func (m *Migration) Execute(ctx context.Context, execute bool, w io.Writer) error {
 	if m.driver == sqliteDriver {
-		return m.executeSQLite(ctx, execute)
+		return m.executeSQLite(ctx, execute, w)
 	}
 
 	if !execute {
-		return m.dryRun()
+		return m.dryRun(w)
 	}
 
 	if !m.checkSchemaVersionTable(ctx) {
-		if err := m.createSchemaVersionTable(ctx); err != nil {
+		if err := m.createSchemaVersionTable(ctx, w); err != nil {
 			return err
 		}
 	}
@@ -144,7 +135,7 @@ func (m *Migration) Execute(ctx context.Context, execute bool) error {
 	}
 
 	for m.diff.Next() {
-		log.Printf("Execte: %s", m.diff.Query())
+		fmt.Fprintf(w, "Execute: %s\n", m.diff.Query())
 		_, err := m.db.ExecContext(ctx, m.diff.Query())
 		if err != nil {
 			m.failure()
@@ -158,9 +149,14 @@ func (m *Migration) Execute(ctx context.Context, execute bool) error {
 	return nil
 }
 
-func (m *Migration) dryRun() error {
+// Close closes the database opened by NewMigration. Do not call Close for the migration returned by NewSQLiteMigration.
+func (m *Migration) Close() error {
+	return m.db.Close()
+}
+
+func (m *Migration) dryRun(w io.Writer) error {
 	for m.diff.Next() {
-		fmt.Println(m.diff.Query())
+		fmt.Fprintln(w, m.diff.Query())
 	}
 
 	return nil
@@ -188,8 +184,8 @@ func (m *Migration) checkSchemaVersionTable(ctx context.Context) bool {
 	return true
 }
 
-func (m *Migration) createSchemaVersionTable(ctx context.Context) error {
-	log.Printf("Create schema version table: %s", m.versionTableSchema)
+func (m *Migration) createSchemaVersionTable(ctx context.Context, w io.Writer) error {
+	fmt.Fprintf(w, "Create schema version table: %s\n", m.versionTableSchema)
 	_, err := m.db.ExecContext(ctx, m.versionTableSchema)
 	if err != nil {
 		return xerrors.WithStack(err)
@@ -279,7 +275,7 @@ func (m *Migration) finishMigration(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-func (m *Migration) executeSQLite(ctx context.Context, execute bool) error {
+func (m *Migration) executeSQLite(ctx context.Context, execute bool, w io.Writer) error {
 	conn, err := m.db.Conn(ctx)
 	if err != nil {
 		return xerrors.WithStack(err)
@@ -292,7 +288,7 @@ func (m *Migration) executeSQLite(ctx context.Context, execute bool) error {
 			return err
 		}
 		for _, q := range queries {
-			fmt.Println(q)
+			fmt.Fprintln(w, q)
 		}
 		return nil
 	}
@@ -300,7 +296,7 @@ func (m *Migration) executeSQLite(ctx context.Context, execute bool) error {
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return xerrors.WithStack(err)
 	}
-	if err := m.migrateSQLite(ctx, conn); err != nil {
+	if err := m.migrateSQLite(ctx, conn, w); err != nil {
 		conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 		return err
 	}
@@ -312,7 +308,7 @@ func (m *Migration) executeSQLite(ctx context.Context, execute bool) error {
 	return nil
 }
 
-func (m *Migration) migrateSQLite(ctx context.Context, conn *sql.Conn) error {
+func (m *Migration) migrateSQLite(ctx context.Context, conn *sql.Conn, w io.Writer) error {
 	startAt := time.Now()
 
 	var n int
@@ -321,7 +317,7 @@ func (m *Migration) migrateSQLite(ctx context.Context, conn *sql.Conn) error {
 		return xerrors.WithStack(err)
 	}
 	if n == 0 {
-		log.Printf("Create schema version table: %s", m.versionTableSchema)
+		fmt.Fprintf(w, "Create schema version table: %s\n", m.versionTableSchema)
 		if _, err := conn.ExecContext(ctx, m.versionTableSchema); err != nil {
 			return xerrors.WithStack(err)
 		}
@@ -341,7 +337,7 @@ func (m *Migration) migrateSQLite(ctx context.Context, conn *sql.Conn) error {
 		return err
 	}
 	for _, q := range queries {
-		log.Printf("Execute: %s", q)
+		fmt.Fprintf(w, "Execute: %s\n", q)
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			return xerrors.WithStack(err)
 		}

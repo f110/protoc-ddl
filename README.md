@@ -158,3 +158,14 @@ $ migrate --schema ./schema.sql --driver sqlite --dsn ./local.db --execute
 
 The driver is `mysql` or `sqlite`. The migration of SQLite is executed in a single transaction started by `BEGIN IMMEDIATE`. The table which has the changed columns is recreated and the data is copied
 from the old table. The new `NOT NULL` column without the default value is filled with the zero value.
+
+The migration can also be executed as a library. The behavior is the same as the command.
+
+```go
+import "go.f110.dev/protoc-ddl/migrate"
+
+err := migrate.Run(ctx, migrate.SchemaFile("./schema.sql"), migrate.MySQL("root@tcp(localhost)/protoc_ddl"), migrate.WithExecute())
+```
+
+`migrate.SchemaBytes` accepts the schema as bytes instead of the file path. e.g. the schema embedded by `go:embed`.
+`migrate.Run` writes nothing by default. `migrate.WithOutput` specifies the writer of the queries.

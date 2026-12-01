@@ -6,7 +6,7 @@ go_library(
     importpath = "go.f110.dev/protoc-ddl/cmd/migrate",
     visibility = ["//visibility:private"],
     deps = [
-        "//internal/migrate",
+        "//migrate",
         "@com_github_spf13_pflag//:pflag",
         "@dev_f110_go_xerrors//:xerrors",
     ],
